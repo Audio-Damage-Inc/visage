@@ -67,7 +67,7 @@ namespace visage {
 
     void clearDrawnShapes();
     int submit(int submit_pass = 0);
-    void invalidateBackdropCounts() { backdrop_count_ = -1; }
+    void invalidateDrawOrder() { backdrop_count_ = -1; }
 
     const Screenshot& takeScreenshot();
     const Screenshot& screenshot() const;
@@ -87,6 +87,7 @@ namespace visage {
       Renderer::instance().checkInitialization();
       VISAGE_ASSERT(swapChainSupported());
       composite_layer_.pairToWindow(window_handle, width, height, transparent);
+      layers_[1]->setClearsInvalidRects(transparent);
       setDimensions(width, height);
     }
 
@@ -493,6 +494,19 @@ namespace visage {
     }
 
     template<typename T1, typename T2, typename T3, typename T4>
+    void shaderQuads(Shader* shader, const T1& x, const T2& y, const T3& width, const T4& height,
+                     int num_quads, const float* data, int data_width, int data_height = 1) {
+      if (num_quads <= 0 || data == nullptr || data_width <= 0 || data_height <= 0)
+        return;
+
+      ShaderDataWrapper wrapper(state_.clamp, state_.brush, state_.x + pixels(x),
+                                state_.y + pixels(y), pixels(width), pixels(height), shader, data,
+                                data_width, data_height, dataAtlas());
+      wrapper.num_quads = num_quads;
+      addShape(std::move(wrapper));
+    }
+
+    template<typename T1, typename T2, typename T3, typename T4>
     void fill(const Path& path, const T1& x, const T2& y, const T3& width, const T4& height) {
       if (path.numPoints() == 0)
         return;
@@ -556,10 +570,11 @@ namespace visage {
       saveState();
       state_.x = 0;
       state_.y = 0;
+      setNativePixelScale();
+      setClampBounds(0, 0, region->width(), region->height());
       setLogicalPixelScale();
       state_.brush = &default_brush_;
       state_.blend_mode = BlendMode::Alpha;
-      setClampBounds(0, 0, region->width(), region->height());
       state_.current_region = region;
     }
 

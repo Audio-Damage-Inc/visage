@@ -1259,14 +1259,17 @@ TEST_CASE("Masked frames blend their effect's masked output with their layer ble
     bloom.setBloomSize(8.0f);
     bloom.setBloomIntensity(0.3f);
     ShaderPostEffect opaque(test_shaders::vs_test_post_effect, test_shaders::fs_test_opaque);
-    if (backdrop) {
-      app.onDraw() = [](Canvas& canvas) {
-        canvas.setColor(0xff304050);
-        canvas.fill(0, 0, kWidth / 2, kHeight);
-        canvas.setColor(0xffa0c0e0);
-        canvas.fill(kWidth / 2, 0, kWidth / 2, kHeight);
-      };
-    }
+    Canvas* canvas = nullptr;
+    app.onDraw() = [&canvas, backdrop](Canvas& app_canvas) {
+      canvas = &app_canvas;
+      app_canvas.layer(0)->requestScreenshot();
+      if (backdrop) {
+        app_canvas.setColor(0xff304050);
+        app_canvas.fill(0, 0, kWidth / 2, kHeight);
+        app_canvas.setColor(0xffa0c0e0);
+        app_canvas.fill(kWidth / 2, 0, kWidth / 2, kHeight);
+      }
+    };
     frame.onDraw() = [](Canvas& canvas) {
       canvas.setColor(0x80c06040);
       canvas.fill(0, 0, kWidth * 3 / 4, kHeight);
@@ -1290,7 +1293,7 @@ TEST_CASE("Masked frames blend their effect's masked output with their layer ble
       app.addChild(frame);
     app.setWindowless(kWidth, kHeight);
     app.drawWindow();
-    return app.takeScreenshot();
+    return canvas->layer(0)->screenshot();
   };
 
   auto blend = [](BlendMode blend_mode, float backdrop, float source, float source_alpha) {
@@ -2589,6 +2592,10 @@ TEST_CASE("Backdrop frames redraw what's under them when their layer repacks", "
         canvas.fill(0, 0, frame.width(), frame.height());
       };
     };
+    app.onDraw() = [](Canvas& canvas) {
+      canvas.setColor(0xff204060);
+      canvas.fill(0, 0, canvas.width(), canvas.height());
+    };
     fill(glass, glass_color);
     fill(overlapping_glass, 0x20000000);
     fill(fading, 0xff808080);
@@ -2792,4 +2799,48 @@ TEST_CASE("Custom shaders read the data drawn with them", "[integration]") {
   REQUIRE(screenshot.sample(70, 10).hexRed() == 0x00);
   REQUIRE(screenshot.sample(50, 30).hexRed() == 0x00);
   REQUIRE(screenshot.sample(70, 30).hexRed() == 0xff);
+}
+
+TEST_CASE("Custom shaders drawn as several quads place each quad by its index", "[integration]") {
+  Canvas canvas;
+  canvas.setWindowless(80, 40);
+  canvas.setColor(0xff000000);
+  canvas.fill(0, 0, 80, 40);
+
+  Shader shader(test_shaders::vs_test_shader_quads, test_shaders::fs_test_shader_data, BlendMode::Alpha);
+  float data[] = { 1.0f };
+  canvas.shaderQuads(&shader, 0, 0, 80, 40, 4, data, 1);
+
+  const Screenshot& screenshot = canvas.takeScreenshot();
+  for (int quad = 0; quad < 4; ++quad) {
+    INFO("quad " << quad);
+    int top = 30 - quad * 10;
+    REQUIRE(screenshot.sample(quad * 20 + 10, top + 5).hexRed() == 0xff);
+    if (top > 0)
+      REQUIRE(screenshot.sample(quad * 20 + 10, top - 5).hexRed() == 0x00);
+  }
+}
+
+TEST_CASE("Frames draw across the whole editor after its DPI scale shrinks", "[integration]") {
+  ApplicationEditor editor;
+  Frame frame;
+  frame.onDraw() = [&](Canvas& canvas) {
+    canvas.setColor(0xffff0000);
+    canvas.fill(0, 0, frame.width(), frame.height());
+  };
+  editor.addChild(frame);
+  editor.setWindowless(200, 100);
+  frame.setBounds(editor.localBounds());
+  editor.drawWindow();
+
+  editor.setDpiScale(0.5f);
+  editor.drawWindow();
+
+  Screenshot screenshot = editor.takeScreenshot();
+  REQUIRE(screenshot.width() == 100);
+  REQUIRE(screenshot.height() == 50);
+  for (Point point : { Point(2, 2), Point(97, 2), Point(2, 47), Point(97, 47) }) {
+    INFO("x " << point.x << " y " << point.y);
+    REQUIRE(screenshot.sample(point.x, point.y).hexRed() == 0xff);
+  }
 }

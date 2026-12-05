@@ -810,22 +810,24 @@ TEST_CASE("Resizing a post effect region doesn't render extra frames", "[graphic
   REQUIRE(canvas.takeScreenshot().sample(24, 24).hexRed() == 0xff);
 }
 
-TEST_CASE("Translucent frames don't accumulate on the composite", "[graphics]") {
+TEST_CASE("Translucent frames over a background don't accumulate on the composite", "[graphics]") {
   Canvas canvas;
   canvas.setWindowless(16, 16);
 
-  auto alpha = [&canvas] {
+  auto red = [&canvas] {
     canvas.clearDrawnShapes();
+    canvas.setColor(0xff000000);
+    canvas.fill(0, 0, 16, 16);
     canvas.setColor(0x80ffffff);
     canvas.fill(0, 0, 16, 16);
-    return canvas.takeScreenshot().sample(8, 8).hexAlpha();
+    return canvas.takeScreenshot().sample(8, 8).hexRed();
   };
 
-  unsigned int first = alpha();
+  unsigned int first = red();
   REQUIRE(first > 0x70);
   REQUIRE(first < 0x90);
   for (int i = 0; i < 3; ++i)
-    REQUIRE(alpha() == first);
+    REQUIRE(red() == first);
 }
 
 TEST_CASE("Blur radius matches the blurred spread", "[graphics]") {
@@ -1335,6 +1337,55 @@ TEST_CASE("Backdrop counts follow region changes after a frame was submitted", "
     redrawGlass(canvas, glass);
     settle(canvas);
     REQUIRE(canvas.screenshot().sample(109, 16).hexRed() == 0xff);
+  }
+}
+
+TEST_CASE("Opaque regions don't hide what a backdrop effect copies", "[graphics]") {
+  auto fill = [](Canvas& canvas, Region& region, unsigned int color) {
+    canvas.beginRegion(&region);
+    canvas.setColor(color);
+    canvas.fill(0, 0, region.width(), region.height());
+    canvas.endRegion();
+  };
+
+  auto settle = [](Canvas& canvas, int x) {
+    canvas.takeScreenshot();
+    return canvas.takeScreenshot().sample(x, 16).hexRed();
+  };
+
+  Canvas canvas;
+  canvas.setWindowless(160, 32);
+  BlurPostEffect blur;
+  blur.setBlurRadius(20.0f);
+  Region background;
+  Region glass;
+  Region above;
+  canvas.addRegion(&background);
+  background.setBounds(0, 0, 160, 32);
+  canvas.addRegion(&glass);
+  glass.setNeedsLayer(true);
+  glass.setBackdropEffect(&blur);
+  glass.setBounds(100, 0, 60, 32);
+  fill(canvas, background, 0xff000000);
+  canvas.beginRegion(&glass);
+  canvas.endRegion();
+
+  SECTION("An opaque region drawn after the backdrop") {
+    canvas.addRegion(&above);
+    above.setBounds(142, 0, 18, 32);
+    above.setOpaque(true);
+    fill(canvas, above, 0xffffffff);
+    REQUIRE(settle(canvas, 135) < 0x10);
+    REQUIRE(canvas.screenshot().sample(151, 16).hexRed() == 0xff);
+  }
+
+  SECTION("An opaque region with its own backdrop") {
+    glass.setOpaque(true);
+    fill(canvas, background, 0xffffffff);
+    REQUIRE(settle(canvas, 140) > 0xf0);
+
+    fill(canvas, background, 0xff000000);
+    REQUIRE(settle(canvas, 140) < 0x10);
   }
 }
 
@@ -2125,6 +2176,7 @@ TEST_CASE("Buffer pools fail cleanly when the GPU runs out of buffer handles", "
   REQUIRE(initQuadVertices<UvVertex>(1) == nullptr);
   for (gpu::BufferHandle handle : handles)
     gpu::destroy(handle);
+  gpu::frame();
   canvas.takeScreenshot();
 
   canvas.setColor(0xffffffff);
@@ -2757,6 +2809,45 @@ TEST_CASE("Removing a region invalidates the area it covered in its parent", "[g
   for (const IBounds& rect : layer->invalidRects().at(&parent))
     covered = covered.width() ? covered.unioned(rect) : rect;
   REQUIRE(covered.contains(IBounds(10, 20, 30, 40)));
+}
+
+TEST_CASE("A post effect's dirty radius limits what's redrawn beneath a change", "[graphics]") {
+  class RadiusEffect : public PostEffect {
+  public:
+    int dirtyRadius() const override { return radius; }
+    int radius = 10;
+  };
+
+  Canvas canvas;
+  canvas.setWindowless(300, 200);
+  RadiusEffect effect;
+  Region parent;
+  Region child;
+  canvas.addRegion(&parent);
+  parent.setNeedsLayer(true);
+  parent.setPostEffect(&effect);
+  parent.setBounds(20, 10, 260, 180);
+  parent.addRegion(&child);
+  child.setBounds(100, 50, 20, 20);
+
+  auto invalidated_beneath = [&] {
+    canvas.takeScreenshot();
+    child.invalidate();
+    IBounds covered;
+    for (const auto& region_rects : canvas.layer(1)->invalidRects()) {
+      for (const IBounds& rect : region_rects.second)
+        covered = covered.width() ? covered.unioned(rect) : rect;
+    }
+    return covered;
+  };
+
+  REQUIRE(invalidated_beneath() == IBounds(110, 50, 40, 40));
+
+  child.setBounds(0, 0, 20, 20);
+  REQUIRE(invalidated_beneath() == IBounds(20, 10, 30, 30));
+
+  effect.radius = -1;
+  REQUIRE(invalidated_beneath() == IBounds(20, 10, 260, 180));
 }
 
 TEST_CASE("Rounded triangle with nearly collinear points draws nothing", "[graphics]") {
