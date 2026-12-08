@@ -55,7 +55,7 @@ namespace visage {
 @property(nonatomic, strong) NSMutableSet<UIPress*>* forwarded_presses;
 @end
 
-@interface VisageMetalView : MTKView
+@interface VisageMetalView : MTKView <UIDropInteractionDelegate>
 @property(nonatomic) visage::WindowIos* visage_window;
 @property(nonatomic, strong) NSMapTable<UITouch*, NSNumber*>* active_touches;
 @property(nonatomic) int next_pointer_id;

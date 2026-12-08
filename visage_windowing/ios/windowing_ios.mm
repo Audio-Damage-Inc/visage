@@ -24,6 +24,8 @@
 
 #include "visage_utils/time_utils.h"
 
+#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
+
 namespace visage {
   class InitialMetalLayer {
   public:
@@ -413,6 +415,8 @@ namespace visage {
   self.text_input = [[VisageTextInputView alloc] initWithFrame:CGRectZero];
   self.text_input.visage_window = window;
   [self addSubview:self.text_input];
+
+  [self addInteraction:[[UIDropInteraction alloc] initWithDelegate:self]];
   return self;
 }
 
@@ -572,6 +576,149 @@ namespace visage {
 
   if ([self.active_touches count] == 0)
     self.next_pointer_id = 0;
+}
+
+- (visage::Point)dropPosition:(id<UIDropSession>)session {
+  CGPoint location = [session locationInView:self];
+  float scale = self.visage_window->dpiScale();
+  return visage::Point(location.x * scale, location.y * scale);
+}
+
++ (NSString*)dropFolder {
+  return [NSTemporaryDirectory() stringByAppendingPathComponent:@"VisageDrops"];
+}
+
++ (NSString*)fileTypeIdentifier:(NSItemProvider*)provider {
+  for (NSString* identifier in provider.registeredTypeIdentifiers) {
+    UTType* type = [UTType typeWithIdentifier:identifier];
+    if (type != nil && [type conformsToType:UTTypeData])
+      return identifier;
+  }
+  return nil;
+}
+
++ (NSString*)fileName:(NSItemProvider*)provider type:(NSString*)identifier {
+  NSString* name = provider.suggestedName.length ? provider.suggestedName : @"file";
+  NSString* extension = [UTType typeWithIdentifier:identifier].preferredFilenameExtension;
+  if (name.pathExtension.length == 0 && extension.length)
+    name = [name stringByAppendingPathExtension:extension];
+  return name;
+}
+
+- (std::vector<std::string>)dropFileNames:(id<UIDropSession>)session {
+  std::vector<std::string> result;
+  for (UIDragItem* item in session.items) {
+    NSItemProvider* provider = item.itemProvider;
+    NSString* identifier = [VisageMetalView fileTypeIdentifier:provider];
+    if (identifier == nil)
+      continue;
+
+    NSString* name = [VisageMetalView fileName:provider type:identifier];
+    NSString* path = [[VisageMetalView dropFolder] stringByAppendingPathComponent:name];
+    result.emplace_back([path fileSystemRepresentation]);
+  }
+  return result;
+}
+
++ (void)removeOldDrops {
+  NSFileManager* manager = [NSFileManager defaultManager];
+  NSString* folder = [VisageMetalView dropFolder];
+  NSDate* cutoff = [NSDate dateWithTimeIntervalSinceNow:-3600.0];
+  for (NSString* entry in [manager contentsOfDirectoryAtPath:folder error:nil]) {
+    NSString* path = [folder stringByAppendingPathComponent:entry];
+    NSDate* created = [manager attributesOfItemAtPath:path error:nil].fileCreationDate;
+    if (created != nil && [created compare:cutoff] == NSOrderedAscending)
+      [manager removeItemAtPath:path error:nil];
+  }
+}
+
+- (BOOL)dropInteraction:(UIDropInteraction*)interaction
+       canHandleSession:(id<UIDropSession>)session {
+  return [session hasItemsConformingToTypeIdentifiers:@[ UTTypeData.identifier ]];
+}
+
+- (UIDropProposal*)dropInteraction:(UIDropInteraction*)interaction
+                  sessionDidUpdate:(id<UIDropSession>)session {
+  UIDropOperation operation = UIDropOperationForbidden;
+  if (self.visage_window) {
+    visage::Point point = [self dropPosition:session];
+    if (self.visage_window->handleFileDrag(point.x, point.y, [self dropFileNames:session]))
+      operation = UIDropOperationCopy;
+  }
+  return [[UIDropProposal alloc] initWithDropOperation:operation];
+}
+
+- (void)dropInteraction:(UIDropInteraction*)interaction sessionDidExit:(id<UIDropSession>)session {
+  if (self.visage_window)
+    self.visage_window->handleFileDragLeave();
+}
+
+- (void)dropInteraction:(UIDropInteraction*)interaction sessionDidEnd:(id<UIDropSession>)session {
+  if (self.visage_window)
+    self.visage_window->handleFileDragLeave();
+}
+
+- (void)dropInteraction:(UIDropInteraction*)interaction performDrop:(id<UIDropSession>)session {
+  if (self.visage_window == nullptr)
+    return;
+
+  [VisageMetalView removeOldDrops];
+  visage::Point point = [self dropPosition:session];
+  NSString* folder = [[VisageMetalView dropFolder]
+      stringByAppendingPathComponent:[[NSUUID UUID] UUIDString]];
+  NSArray<UIDragItem*>* items = session.items;
+  NSMutableDictionary<NSNumber*, NSString*>* copies = [NSMutableDictionary dictionary];
+  dispatch_group_t group = dispatch_group_create();
+
+  for (NSUInteger i = 0; i < items.count; ++i) {
+    NSItemProvider* provider = items[i].itemProvider;
+    NSString* identifier = [VisageMetalView fileTypeIdentifier:provider];
+    if (identifier == nil)
+      continue;
+
+    NSString* item_folder = [folder stringByAppendingPathComponent:[@(i) stringValue]];
+    NSString* fallback_name = [VisageMetalView fileName:provider type:identifier];
+    void (^copy_file)(NSURL*, NSError*) = ^(NSURL* url, NSError* error) {
+      if (url != nil) {
+        NSFileManager* manager = [NSFileManager defaultManager];
+        NSString* name = url.pathExtension.length ? url.lastPathComponent : fallback_name;
+        NSString* destination = [item_folder stringByAppendingPathComponent:name];
+        if ([manager createDirectoryAtPath:item_folder
+                withIntermediateDirectories:YES
+                                 attributes:nil
+                                      error:nil] &&
+            [manager copyItemAtPath:url.path toPath:destination error:nil]) {
+          @synchronized(copies) {
+            copies[@(i)] = destination;
+          }
+        }
+      }
+      dispatch_group_leave(group);
+    };
+
+    dispatch_group_enter(group);
+    [provider loadFileRepresentationForTypeIdentifier:identifier completionHandler:copy_file];
+  }
+
+  __weak VisageMetalView* weak_self = self;
+  NSUInteger count = items.count;
+  dispatch_group_notify(group, dispatch_get_main_queue(), ^{
+    VisageMetalView* view = weak_self;
+    if (view == nil || view.visage_window == nullptr)
+      return;
+
+    std::vector<std::string> files;
+    for (NSUInteger i = 0; i < count; ++i) {
+      NSString* path = copies[@(i)];
+      if (path != nil)
+        files.emplace_back([path fileSystemRepresentation]);
+    }
+
+    if (files.empty())
+      view.visage_window->handleFileDragLeave();
+    else
+      view.visage_window->handleFileDrop(point.x, point.y, files);
+  });
 }
 
 @end

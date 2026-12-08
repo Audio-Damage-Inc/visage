@@ -117,6 +117,10 @@ set_target_properties(VisageWindowing PROPERTIES FOLDER "visage")
 if (APPLE)
   target_compile_options(VisageWindowing PRIVATE -fobjc-arc)
 endif ()
+if (CMAKE_SYSTEM_NAME STREQUAL "iOS")
+  find_library(UNIFORM_TYPE_IDENTIFIERS_LIBRARY UniformTypeIdentifiers)
+  target_link_libraries(VisageWindowing PRIVATE ${UNIFORM_TYPE_IDENTIFIERS_LIBRARY})
+endif ()
 
 visage_add_test_target(
   TARGET VisageWindowingTests
